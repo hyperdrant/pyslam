@@ -17,6 +17,29 @@
 * You should have received a copy of the GNU General Public License
 * along with PYSLAM. If not, see <http://www.gnu.org/licenses/>.
 """
+#import g2o
+### Import of filter ###
+import os
+from preprocessing.image_classification import classify_contrast, classify_weather
+from preprocessing.image_preprocessing import preprocess_image
+from preprocessing.semantic_segmentation import segment_image
+from preprocessing.feature_extraction import extract_features
+from preprocessing.feature_identification import feature_ID
+from attributes.entropy_attribute import estimate_entropy
+from attributes.geometric_attribute import geometric_attribute
+from attributes.semantic_attribute import semantic_attribute
+from attributes.depth_attribute import depth_attribute
+from attributes.observability_attribute import observability_attribute
+from attributes.stochastic_filter import stochastic_filter
+from attributes.robustness_attribute import robustness_attribute
+from attributes.trajectroy_attribute import calculate_trajectory_scores
+from selection.feature_storage import FeatureStorage
+from output.visualization import save_plots, visualization
+from selection.feature_last_frames import preserve_last_frames
+from selection.feature_prefiltering import prefilter_pos, prefilter_obs
+from selection.feature_scoring import calculate_scores
+from selection.feature_selector import select_features
+from output.output import initialize_progress_bar, update_progress_bar, save_output
 
 import numpy as np
 import cv2
@@ -76,15 +99,20 @@ if __name__ == "__main__":
                         config.DistCoef, config.cam_settings['Camera.fps'])
 
 
-    num_features=2000  # how many features do you want to detect and track?
+    num_features=3000  # how many features do you want to detect and track?
 
     # select your tracker configuration (see the file feature_tracker_configs.py) 
     # LK_SHI_TOMASI, LK_FAST
     # SHI_TOMASI_ORB, FAST_ORB, ORB, BRISK, AKAZE, FAST_FREAK, SIFT, ROOT_SIFT, SURF, SUPERPOINT, FAST_TFEAT, LIGHTGLUE, XFEAT, XFEAT_XFEAT, LOFTR
-    tracker_config = FeatureTrackerConfigs.LK_SHI_TOMASI
+    tracker_config = FeatureTrackerConfigs.ORB
     tracker_config['num_features'] = num_features
    
     feature_tracker = feature_tracker_factory(**tracker_config)
+
+final_result = []
+
+for repeat in range(20):
+
 
     # create visual odometry object 
     vo = VisualOdometry(cam, groundtruth, feature_tracker)
@@ -112,15 +140,122 @@ if __name__ == "__main__":
     is_draw_matched_points = True 
     matched_points_plt = Mplot2d(xlabel='img id', ylabel='# matches',title='# matches')
 
-    
+    ### Initialization ###
+    feature_storage = FeatureStorage() # Initialize instace of FeatureStorage (store extracted keypoints)
+    # progress_bar = initialize_progress_bar(total_images) # Initialize progress bar
+
+    prev_keypoints1, prev_descriptors1, features_IDs1 = None, None, None # Initialize variables to store keypoints, descriptors, and feature IDs for the previous three images
+    prev_keypoints2, prev_descriptors2, features_IDs2 = None, None, None # Initialize variables to store keypoints, descriptors, and feature IDs for the previous three images
+    prev_keypoints3, prev_descriptors3, features_IDs3 = None, None, None # Initialize variables to store keypoints, descriptors, and feature IDs for the previous three images
+    newest_data = {}
+    matched_ref_features = None
+    matched_cur_features = None
+    matched_cur_descriptors = None
+
+
     img_id = 0
-    while dataset.isOk():
+    while dataset.isOk() and img_id<300:
 
         img = dataset.getImage(img_id)
-
+        image_name = str(img_id).zfill(6) + '.png'
         if img is not None:
+            
+            image_contrast, image_contrast_distribution = classify_contrast(img) # 0: Normal, 1: Bright, 2: Dimmed
+            image_weather = 0 # 0: Cloudy, 1: Sunny, 2: Rainy, 3: Snowy, 4: Foggy (currently not implemented since DL-approach not sufficient)
 
-            vo.track(img, img_id)  # main VO function 
+            ### Image Preprocessing ###
+            preprocessed_image = preprocess_image(img, image_contrast) # Apply contrast enhancement (for 1, 2) and sharpen image
+
+            ### Semantic Segmentation ###
+            seg_mask, conf_mask = segment_image(preprocessed_image) 
+
+            ### Feature Extraction ###
+            keypoints, descriptors = extract_features(preprocessed_image)
+
+            ### Feature Prefilter
+            keypoints, descriptors = prefilter_pos(keypoints, descriptors)
+            num_keypoints = len(keypoints) # Number of extracted keypoints from image after prefiltering
+
+            ### Feature Identification ###
+            features_IDs_current, total_matches, feature_distance_score = feature_ID(keypoints, descriptors,
+                                            prev_keypoints1, prev_descriptors1, features_IDs1,
+                                            prev_keypoints2, prev_descriptors2, features_IDs2,
+                                            prev_keypoints3, prev_descriptors3, features_IDs3,
+                                            ransac_params_prev=(25, 5000, 0.99), 
+                                            ransac_params_prev2=(25, 5000, 0.99), 
+                                            ransac_params_prev3=(8, 5000, 0.99),
+                                            num_images_to_match=2)
+
+            # Update the previous keypoints, descriptors, and feature IDs for the next iteration
+            prev_keypoints3, prev_descriptors3, features_IDs3 = prev_keypoints2, prev_descriptors2, features_IDs2
+            prev_keypoints2, prev_descriptors2, features_IDs2 = prev_keypoints1, prev_descriptors1, features_IDs1
+            prev_keypoints1, prev_descriptors1, features_IDs1 = keypoints, descriptors, features_IDs_current
+            ##############################################################################################################################################################################################################################################################################################################
+
+            ##############################################################################################################################################################################################################################################################################################################
+            #                                                                       Attribute Extraction                                                                    
+            ##############################################################################################################################################################################################################################################################################################################
+            ### new!!!!!!!!!!   Entropy Attribute Extraction ###
+            feature_entropy = estimate_entropy(keypoints, preprocessed_image) 
+
+            ### new!!!!!!!!!!!  Find Local Maxima (NMS) ###
+            feature_geometric = geometric_attribute(keypoints, radius=20)
+
+            ### Semantic Attribute Extraction ###
+            feature_segmentation, feature_confidence = semantic_attribute(keypoints, seg_mask, conf_mask)
+            
+            ### Depth Attribute Extraction ###
+            feature_depth, depth_map = depth_attribute(keypoints, preprocessed_image)
+    
+            ### Robustness Attribute Extraction ###
+            feature_robustness = robustness_attribute(preprocessed_image, keypoints, descriptors)
+
+            ### Feature Storage Update ###
+            num_matched_features, num_new_features = feature_storage.update_feature_dict(features_IDs_current, keypoints, descriptors, image_contrast, feature_entropy, feature_geometric, feature_distance_score, feature_segmentation, feature_confidence, feature_depth, feature_robustness, image_name)
+
+            ### Get frame_id ###
+            image_id_str = image_name.split('.')[0]
+            image_id = int(image_id_str)  
+            # update_progress_bar(progress_bar, image_name, num_keypoints, total_matches, num_matched_features, num_new_features) # Update progress bar
+    
+            if image_id != 0:
+        
+                ### Preserve only the data of last n frames ###
+                newest_data[str(image_name)] = preserve_last_frames(feature_storage.feature_dict, image_name, number_of_frames=5)
+        
+                ### Update Progress Bar ###
+                #update_progress_bar(progress_bar, image_name, num_keypoints, total_matches, num_matched_features, num_new_features) # Update progress bar
+
+                # progress_bar.close() # Close progress bar
+
+                ### Observability Atribute Extraction ###
+                newest_data[str(image_name)] = observability_attribute(newest_data[str(image_name)]) # Update feature_dict with observability attribute
+            
+                ### Stochastic Attribute Extraction ###
+                newest_data[str(image_name)] = stochastic_filter(newest_data[str(image_name)]) # Update feature_dict with stochastic attribute
+                ##############################################################################################################################################################################################################################################################################################################
+
+                ##############################################################################################################################################################################################################################################################################################################
+                #                                                                  Scoring and Feature Selection                                                                
+                ##############################################################################################################################################################################################################################################################################################################
+                ### new!!!!!!!!!  Calculate Trajectory Score ###
+                newest_data[str(image_name)] = calculate_trajectory_scores(newest_data[str(image_name)])
+
+                ### Prefiltering ###
+                newest_data[str(image_name)] = prefilter_obs(newest_data[str(image_name)]) # Prefilter feature_dict (remove features with obs = 1)
+
+                ### Calculate Feature Scores ###
+                feature_scores, weights, class_scores = calculate_scores(newest_data[str(image_name)]) # Calculate score for every feature in the store
+                
+                ### Select Best Features ###
+                selected_features, percentage, N, selected_feature_details = select_features(feature_scores, newest_data[str(image_name)], image_name) # Dictionary with the best N features
+
+                ### Get all selected features ###
+                matched_ref_features = np.array(selected_features['ref_features'][0])
+                matched_cur_features = np.array(selected_features['current_features'][0])
+                matched_cur_descriptors = selected_features['current_features'][1]
+
+            vo.track(img, img_id, matched_ref_features, matched_cur_features, matched_cur_descriptors)  # main VO function 
 
             if(img_id > 2):	       # start drawing from the third image (when everything is initialized and flows in a normal way)
 
@@ -149,6 +284,10 @@ if __name__ == "__main__":
                     Rerun.log_2d_seq_scalar('trajectory_error/err_y', img_id, math.fabs(y_true-y))
                     Rerun.log_2d_seq_scalar('trajectory_error/err_z', img_id, math.fabs(z_true-z))
                     
+                    # set the lenth of dataset here
+                    if img_id == 299:
+                        final_result.append([x_true-x, y_true-y, z_true-z])
+                        print(final_result)
                     Rerun.log_2d_seq_scalar('trajectory_stats/num_matches', img_id, vo.num_matched_kps)
                     Rerun.log_2d_seq_scalar('trajectory_stats/num_inliers', img_id, vo.num_inliers)
                     
@@ -165,7 +304,7 @@ if __name__ == "__main__":
                             plt3d.refresh()
 
                     if is_draw_err:         # draw error signals 
-                        errx = [img_id, math.fabs(x_true-x)]
+                        errx = [img_id, math.fabs(x_true-x)] 
                         erry = [img_id, math.fabs(y_true-y)]
                         errz = [img_id, math.fabs(z_true-z)] 
                         err_plt.draw(errx,'err_x',color='g')
@@ -191,6 +330,12 @@ if __name__ == "__main__":
 
     #print('press a key in order to exit...')
     #cv2.waitKey(0)
+
+    if kUsePangolin:
+        viewer3D = Viewer3D()
+    else:
+        viewer3D = None  
+        plt3d = Mplot3d(title='3D trajectory')
 
     if is_draw_traj_img:
         print('saving map.png')

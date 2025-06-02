@@ -85,6 +85,9 @@ class VisualOdometry(object):
         self.timer_pose_est = TimerFps('PoseEst', is_verbose = self.timer_verbose)
         self.timer_feat = TimerFps('Feature', is_verbose = self.timer_verbose)
 
+        # self.matched_ref_features = None
+        # self.matched_cur_features = None
+
     # get current translation scale from ground-truth if groundtruth is not None 
     def getAbsoluteScale(self, frame_id):  
         if self.groundtruth is not None and kUseGroundTruthScale:
@@ -155,23 +158,24 @@ class VisualOdometry(object):
         self.kps_ref = np.array([x.pt for x in self.kps_ref], dtype=np.float32) if self.kps_ref is not None else None
         self.draw_img = self.drawFeatureTracks(self.cur_image)
 
-    def processFrame(self, frame_id):
+    def processFrame(self, frame_id, matched_ref_features, matched_cur_features, matched_cur_descriptors):
         # track features 
-        self.timer_feat.start()
-        self.track_result = self.feature_tracker.track(self.prev_image, self.cur_image, self.kps_ref, self.des_ref)
-        self.timer_feat.refresh()
+        # self.timer_feat.start()
+        # self.track_result = self.feature_tracker.track(self.prev_image, self.cur_image, self.kps_ref, self.des_ref)
+        # self.timer_feat.refresh()
         # estimate pose 
+        #self.track_result
         self.timer_pose_est.start()
-        R, t = self.estimatePose(self.track_result.kps_ref_matched, self.track_result.kps_cur_matched)     
+        R, t = self.estimatePose(matched_ref_features, matched_cur_features)     
         self.timer_pose_est.refresh()
         # update keypoints history  
-        self.kps_ref = self.track_result.kps_ref
-        self.kps_cur = self.track_result.kps_cur
-        self.des_cur = self.track_result.des_cur 
+        self.kps_ref = matched_ref_features
+        self.kps_cur = matched_cur_features
+        self.des_cur = matched_cur_descriptors
         self.num_matched_kps = self.kpn_ref.shape[0] 
         self.num_inliers =  np.sum(self.mask_match)
         #compute average delta pixel shift
-        self.average_pixel_shift = np.mean(np.abs(self.track_result.kps_ref_matched - self.track_result.kps_cur_matched))
+        self.average_pixel_shift = np.mean(np.abs(matched_ref_features - matched_cur_features))
         print(f'average pixel shift: {self.average_pixel_shift}')
         if kVerbose:        
             print('# matched points: ', self.num_matched_kps, ', # inliers: ', self.num_inliers, ', matcher type: ', self.feature_tracker.matcher.matcher_type.name if self.feature_tracker.matcher is not None else 'None', ', tracker type: ', self.feature_tracker.tracker_type.name)      
@@ -199,7 +203,7 @@ class VisualOdometry(object):
         self.updateHistory()           
         
 
-    def track(self, img, frame_id):
+    def track(self, img, frame_id, matched_ref_features, matched_cur_features, matched_cur_descriptors):
         if kVerbose:
             print('..................................')
             print('frame: ', frame_id) 
@@ -211,7 +215,7 @@ class VisualOdometry(object):
         self.cur_image = img
         # manage and check stage 
         if(self.stage == VoStage.GOT_FIRST_IMAGE):
-            self.processFrame(frame_id)
+            self.processFrame(frame_id, matched_ref_features, matched_cur_features, matched_cur_descriptors)
         elif(self.stage == VoStage.NO_IMAGES_YET):
             self.processFirstFrame()
             self.stage = VoStage.GOT_FIRST_IMAGE            
@@ -229,7 +233,7 @@ class VisualOdometry(object):
                     a,b = p1.ravel()
                     cv2.circle(draw_img,(a,b),1, (0,255,0),-1)                    
             else:    
-                for i,pts in enumerate(zip(self.track_result.kps_ref_matched, self.track_result.kps_cur_matched)):
+                for i,pts in enumerate(zip(self.kps_ref, self.kps_cur)):
                     drawAll = False # set this to true if you want to draw outliers 
                     if self.mask_match[i] or drawAll:
                         p1, p2 = pts 
