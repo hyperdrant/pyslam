@@ -15,9 +15,8 @@ from feature_types import FeatureDetectorTypes, FeatureDescriptorTypes, FeatureI
 from feature_matcher import FeatureMatcherTypes
 from utils_img import combine_images_horizontally, rotate_img, transform_img, add_background
 from utils_geom import add_ones
-from utils_features import descriptor_sigma_mad, descriptor_sigma_mad_v2, compute_hom_reprojection_error
+from utils_features import descriptor_sigma_mad, compute_hom_reprojection_error
 from utils_draw import draw_feature_matches
-from utils_plot import plot_errors_histograms
 
 from feature_tracker_configs import FeatureTrackerConfigs
 
@@ -34,9 +33,6 @@ kScriptFolder = os.path.dirname(kScriptPath)
 
 
 timer = TimerFps(name='detection+description+matching')
-
-
-descriptor_sigma_mad_func = descriptor_sigma_mad
 
 
 #============================================
@@ -64,17 +60,12 @@ if test_type == 'graf':
     model_fitting_type='homography' 
     draw_horizontal_layout = True 
 #
-if test_type == 'kitti_LR': 
+if test_type == 'kitti': 
     img1 = cv2.imread(kScriptFolder + '/test/data/kitti06-12-color.png')
-    img2 = cv2.imread(kScriptFolder + '/test/data/kitti06-12-R-color.png')       
+    img2 = cv2.imread(kScriptFolder + '/test/data/kitti06-12-R-color.png')     
+    #img2 = cv2.imread(kScriptFolder + '/test/data/kitti06-13-color.png')     
     model_fitting_type='fundamental' 
-    draw_horizontal_layout = False    
-#
-if test_type == 'kitti_step': 
-    img1 = cv2.imread(kScriptFolder + '/test/data/kitti06-12-color.png') 
-    img2 = cv2.imread(kScriptFolder + '/test/data/kitti06-17-color.png')     
-    model_fitting_type='fundamental' 
-    draw_horizontal_layout = False       
+    draw_horizontal_layout = False     
 # 
 if test_type == 'churchill': 
     img1 = cv2.imread(kScriptFolder + '/test/data/churchill/1.ppm') 
@@ -138,11 +129,11 @@ tracker_type = None
 #tracker_type = FeatureTrackerTypes.XFEAT        # based on XFEAT, "XFeat: Accelerated Features for Lightweight Image Matching"
 #tracker_type = FeatureTrackerTypes.LIGHTGLUE    # LightGlue, "LightGlue: Local Feature Matching at Light Speed"
 
-# Select your tracker configuration (see the file feature_tracker_configs.py). Some examples:
-# FeatureTrackerConfigs: SHI_TOMASI_ORB, FAST_ORB, ORB, ORB2, ORB2_FREAK, ORB2_BEBLID, BRISK, AKAZE, FAST_FREAK, SIFT, ROOT_SIFT, SURF, SUPERPOINT, CONTEXTDESC, LIGHTGLUE, XFEAT_XFEAT, LOFTR, DISK, ALIKED, KEYNETAFFNETHARDNET, XFEAT, XFEAT_XFEAT, ...
-tracker_config = FeatureTrackerConfigs.ROOT_SIFT
+# select your tracker configuration (see the file feature_tracker_configs.py) 
+# FeatureTrackerConfigs: SHI_TOMASI_ORB, FAST_ORB, ORB, ORB2, ORB2_FREAK, ORB2_BEBLID, BRISK, AKAZE, FAST_FREAK, SIFT, ROOT_SIFT, SURF, SUPERPOINT, FAST_TFEAT, CONTEXTDESC, LIGHTGLUE, XFEAT_XFEAT, LOFTR
+tracker_config = FeatureTrackerConfigs.LOFTR
 tracker_config['num_features'] = num_features
-#tracker_config['match_ratio_test'] = 0.7        # 0.7 is the default in feature_tracker_configs.py
+tracker_config['match_ratio_test'] = 0.8        # 0.7 is the default in feature_tracker_configs.py
 if tracker_type is not None:
     tracker_config['tracker_type'] = tracker_type
 print('feature_manager_config: ', tracker_config)
@@ -200,10 +191,8 @@ kps2_size = kps2_size[idxs2]
 
 # compute sigma mad of descriptor distances
 if des1_matched is not None and des2_matched is not None:
-    sigma_mad, median, dists = descriptor_sigma_mad_func(des1_matched,des2_matched,descriptor_distances=feature_tracker.descriptor_distances)
-    print('[3*sigma_mad] of descriptor distances (all): ', 3 * sigma_mad)
-    print('[median+3*sigma_mad] of descriptor distances (all): ', median + 3 * sigma_mad)
-    plot_errors_histograms(dists, title='Histogram of Descriptor Distances', xlabel='Descriptor Distance', ylabel='Frequency', bins=50, show=False)
+    sigma_mad, dists = descriptor_sigma_mad(des1_matched,des2_matched,descriptor_distances=feature_tracker.descriptor_distances)
+    print('3 x sigma-MAD of descriptor distances (all): ', 3 * sigma_mad)
 
 
 #============================================
@@ -252,45 +241,31 @@ else:
 # Drawing  
 #============================================  
 
-show_kps_size = False
 img_matched_inliers = None 
-
-if False:
-    img1_kps = cv2.drawKeypoints(img1, kps1, None, color=(0,255,0), flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
-    cv2.imshow('img1_kps', img1_kps)
-    img2_kps = cv2.drawKeypoints(img2, kps2, None, color=(0,255,0), flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
-    cv2.imshow('img2_kps', img2_kps)
-    cv2.waitKey()
-
 if mask is not None:    
     # Build arrays of matched inliers 
     mask_idxs = (mask.ravel() == 1)    
     
     kps1_matched_inliers = kps1_matched[mask_idxs]
-    kps1_size_inliers = kps1_size[mask_idxs] if kps1_size is not None else None
+    kps1_size_inliers = kps1_size[mask_idxs]
     des1_matched_inliers  = des1_matched[mask_idxs][:] if des1_matched is not None else None
     kps2_matched_inliers = kps2_matched[mask_idxs]   
-    kps2_size_inliers = kps2_size[mask_idxs] if kps2_size is not None else None
+    kps2_size_inliers = kps2_size[mask_idxs]    
     des2_matched_inliers  = des2_matched[mask_idxs][:] if des2_matched is not None else None       
     print('num inliers: ', len(kps1_matched_inliers))
     print('inliers percentage: ', len(kps1_matched_inliers)/max(len(kps1_matched),1.)*100,'%')
         
     if des1_matched_inliers is not None and des2_matched_inliers is not None: 
-        sigma_mad_inliers, median, dists = descriptor_sigma_mad_func(des1_matched_inliers,des2_matched_inliers,descriptor_distances=feature_tracker.descriptor_distances)
-        print(f'sigma_mad_inliers: {sigma_mad_inliers}')
-        print(f'[3*sigma-MAD]  of descriptor distances (inliers): {3*sigma_mad_inliers}')  # This value can be used as an initial reasonable max descriptor distance (provided the matched images are not too similar). 
-        print('[median + 3*sigma-MAD] of descriptor distances (inliers): ', median + 3*sigma_mad_inliers)
-        plot_errors_histograms(dists, title='Histogram of Descriptor Inlier Distances', xlabel='Descriptor Distance', ylabel='Frequency', bins=50, show=False)
-    
-    if not show_kps_size:
-        kps1_size_inliers, kps2_size_inliers = None, None
-    img_matched_inliers = draw_feature_matches(img1, img2, kps1_matched_inliers, kps2_matched_inliers, kps1_size_inliers, kps2_size_inliers, draw_horizontal_layout)    
-
-if not show_kps_size:
-    kps1_size, kps2_size = None, None
-img_matched = draw_feature_matches(img1, img2, kps1_matched, kps2_matched, kps1_size, kps2_size, draw_horizontal_layout)                          
-                                                                                             
+        sigma_mad_inliers, dists = descriptor_sigma_mad(des1_matched_inliers,des2_matched_inliers,descriptor_distances=feature_tracker.descriptor_distances)
+        print('3 x sigma-MAD of descriptor distances (inliers): ', 3 * sigma_mad)  
+    #print('distances: ', dists)  
+    img_matched_inliers = draw_feature_matches(img1, img2, kps1_matched_inliers, kps2_matched_inliers, kps1_size_inliers, kps2_size_inliers,draw_horizontal_layout)    
+                          
+                          
+img_matched = draw_feature_matches(img1, img2, kps1_matched, kps2_matched, kps1_size, kps2_size,draw_horizontal_layout)
+                          
+                                                
 fig1 = MPlotFigure(img_matched, title='All matches')
 if img_matched_inliers is not None: 
-    fig2qq = MPlotFigure(img_matched_inliers, title='Inlier matches')   
+    fig2 = MPlotFigure(img_matched_inliers, title='Inlier matches')
 MPlotFigure.show()
